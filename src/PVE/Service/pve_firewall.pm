@@ -306,11 +306,12 @@ __PACKAGE__->register_method({
             print "using detected local_network: $localnet\n";
         }
 
-        if (PVE::Corosync::check_conf_exists(1)) {
-            my $corosync_conf = PVE::Cluster::cfs_read_file("corosync.conf");
+        if (my $corosync_conf = PVE::Firewall::read_cluster_comm_conf()) {
             my $corosync_node_found = 0;
 
-            print "\naccepting corosync traffic from/to:\n";
+            my $transport = $corosync_conf->{main}->{totem}->{transport} // '';
+            print "\naccepting " . ($transport eq 'raft' ? 'raft' : 'corosync')
+                . " traffic from/to:\n";
 
             PVE::Corosync::for_all_corosync_addresses(
                 $corosync_conf,

@@ -2853,6 +2853,35 @@ sub generate_tap_rules_direction {
     }
 }
 
+# Configuration of the cluster communication: corosync.conf, or for the raft backend of
+# pmxcfs an equivalent structure (one address per node as ring0_addr, transport 'raft'),
+# so the cluster traffic rules below work for both.
+sub read_cluster_comm_conf {
+    my $backend =
+        PVE::Cluster->can('get_cluster_backend') ? PVE::Cluster::get_cluster_backend() : undef;
+
+    if (($backend // '') eq 'raft') {
+        my $nodelist = eval { PVE::Cluster::get_raft_nodelist() };
+        if (!$nodelist) {
+            warn "unable to get raft cluster members: $@" if $@;
+            return undef;
+        }
+        my $nodes = {};
+        for my $name (keys %$nodelist) {
+            $nodes->{$name} = {
+                name => $name,
+                nodeid => $nodelist->{$name}->{nodeid},
+                ring0_addr => $nodelist->{$name}->{ring0_addr},
+            };
+        }
+        return { main => { totem => { transport => 'raft' }, nodelist => { node => $nodes } } };
+    }
+
+    return PVE::Cluster::cfs_read_file("corosync.conf") if PVE::Corosync::check_conf_exists(1);
+
+    return undef;
+}
+
 sub enable_host_firewall {
     my ($ruleset, $hostfw_conf, $cluster_conf, $ipversion, $corosync_conf) = @_;
 
@@ -2861,8 +2890,9 @@ sub enable_host_firewall {
     my $rules = $hostfw_conf->{rules};
     my $cluster_rules = $cluster_conf->{rules};
 
-    # corosync preparation
-    my $corosync_rule = "-p udp --dport 5404:5405";
+    # corosync preparation ($corosync_conf may describe the raft backend, see read_cluster_comm_conf)
+    my $raft = $corosync_conf && ($corosync_conf->{main}->{totem}->{transport} // '') eq 'raft';
+    my $corosync_rule = $raft ? "-p tcp --dport 5420" : "-p udp --dport 5404:5405";
     my $corosync_local_addresses = {};
     my $multicast_enabled;
     my $local_hostname = PVE::INotify::nodename();
@@ -4206,8 +4236,7 @@ sub compile {
         $hostfw_conf = load_hostfw_conf($cluster_conf, undef) if !$hostfw_conf;
 
         # cfs_update is handled by daemon or API
-        $corosync_conf = PVE::Cluster::cfs_read_file("corosync.conf")
-            if !defined($corosync_conf) && PVE::Corosync::check_conf_exists(1);
+        $corosync_conf = read_cluster_comm_conf() if !defined($corosync_conf);
 
         $vmdata = read_local_vm_config();
         $vmfw_configs = read_vm_firewall_configs($cluster_conf, $vmdata, undef);
